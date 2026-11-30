@@ -383,9 +383,9 @@ Option 2: Manipulated image region segmentation with release model
 python segmentation_infer.py --input_image your_image.jpg --save_dir output_dir --seg_module release/seg_head.pth --vit_head_dir release/vit_head --mllm_dir release
 ```
 
-Then the prediction will be save in output_dir (with the same name as the input image). The prediction can be binarized based on the MLLM's global prediction and confidence.
+Then the prediction will be save in output_dir (with the same name as the input image). The prediction can be binarized based on the MLLM's global prediction and confidence. (Real: lower than threshold; Fake: higher than threshold).
 ```
-Threshold = 0.25+0.5*p_fake
+Threshold = 0.75-0.5*p_fake
 ```
 
 
