@@ -373,19 +373,91 @@ Example line from the processed jsonl (output)
 ```
 ### 6. Image Manipulation Localization
 
-Option 1: Manipulated image region segmentation with preview model
-```
-python segmentation_infer.py --input_image your_image.jpg --save_dir output_dir --seg_module preview/seg_head.pth --vit_head_dir preview/vit_head --mllm_dir preview
+The segmentation head supports three output modes via `--output_mode`:
+
+|Mode | Description | Output Files |
+|------|-------------|--------------|
+| `binary` (default) | Argmax hard decision, pixel values are 0 or 255 | `<image_name>.png` |
+| `prob` | Softmax probability of the tampered class (class 1), pixel values are `round(prob × 255)`, continuous 0–255 | `<image_name>_prob.png` |
+| `both` | Saves both probability map and binary mask | `<image_name>_prob.png` + `<image_name>.png` |
+
+When using `--output_mode both`, an optional `--threshold` flag can be specified to generate the binary mask from the probability map at a custom threshold (instead of the default argmax).
+
+---
+
+#### Option 1: Preview model
+
+```bash
+python segmentation_infer.py \
+    --input_image your_image.jpg \
+    --save_dir output_dir \
+    --seg_module preview/seg_head.pth \
+    --vit_head_dir preview/vit_head \
+    --mllm_dir preview \
+    --output_mode prob
 ```
 
-Option 2: Manipulated image region segmentation with release model
-```
-python segmentation_infer.py --input_image your_image.jpg --save_dir output_dir --seg_module release/seg_head.pth --vit_head_dir release/vit_head --mllm_dir release
+#### Option 2: Release model
+
+Probability mode — saves a continuous 0–255 grayscale probability map for downstream calibration:
+
+```bash
+python segmentation_infer.py \
+    --input_image your_image.jpg \
+    --save_dir output_dir \
+    --seg_module release/seg_head.pth \
+    --vit_head_dir release/vit_head \
+    --mllm_dir release \
+    --output_mode prob
 ```
 
-Then the prediction will be save in output_dir (with the same name as the input image). The prediction can be binarized based on the MLLM's global prediction and confidence. (Real: lower than threshold; Fake: higher than threshold).
+Binary mode — saves a 0/255 binary mask (original behavior):
+
+```bash
+python segmentation_infer.py \
+    --input_image your_image.jpg \
+    --save_dir output_dir \
+    --seg_module release/seg_head.pth \
+    --vit_head_dir release/vit_head \
+    --mllm_dir release \
+    --output_mode binary
 ```
-Threshold = 0.75-0.5*p_fake
+
+Both mode — saves probability map and binary mask with a custom threshold:
+
+```bash
+python segmentation_infer.py \
+    --input_image your_image.jpg \
+    --save_dir output_dir \
+    --seg_module release/seg_head.pth \
+    --vit_head_dir release/vit_head \
+    --mllm_dir release \
+    --output_mode both \
+    --threshold 0.35
+```
+
+#### Threshold Calibration
+The probability map (_prob.png) encodes per-pixel tampered-class confidence as round(prob × 255). To recover the probability and apply an adaptive threshold based on the MLLM's global fake confidence (p_fake):
+
+Threshold = 0.75 - 0.5 * p_fake
+- Real images (low p_fake): higher threshold → fewer false positives
+- Fake images (high p_fake): lower threshold → more sensitive detection
+
+Example:
+```
+import cv2
+import numpy as np
+
+# Read probability map and recover [0, 1] range
+prob = cv2.imread('output_dir/your_image_prob.png', cv2.IMREAD_GRAYSCALE).astype(np.float32) / 255.0
+
+# Adaptive threshold from MLLM confidence
+p_fake = 0.8
+threshold = 0.75 - 0.5 * p_fake  # = 0.35
+
+# Binarize
+binary_mask = (prob >= threshold).astype(np.uint8) * 255
+cv2.imwrite('output_dir/your_image_calibrated.png', binary_mask)
 ```
 
 
