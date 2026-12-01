@@ -15,12 +15,19 @@ from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
 from typing import Any, Dict, List, Optional
 
 parser = argparse.ArgumentParser()
-parser.add_argument('--seg_module', type=str, required=True) # e.g. preview/seg_head.pth
-parser.add_argument('--input_image', type=str, required=True) # your_image.jpg
-parser.add_argument('--save_dir', type=str, required=True) # output_dir
-parser.add_argument('--vit_head_dir', type=str, required=True) # e.g. preview/vit_head
-parser.add_argument('--mllm_dir', type=str, required=True) # e.g. preview
-parser.add_argument('--img_size', type=int, default=1024) # fixed 1024
+parser.add_argument('--seg_module', type=str, required=True)
+parser.add_argument('--input_image', type=str, required=True)
+parser.add_argument('--save_dir', type=str, required=True)
+parser.add_argument('--vit_head_dir', type=str, required=True)
+parser.add_argument('--mllm_dir', type=str, required=True)
+parser.add_argument('--img_size', type=int, default=1024)
+# ---- 新增参数 ----
+parser.add_argument('--output_mode', type=str, default='binary',
+                    choices=['binary', 'prob', 'both'],
+                    help='binary: argmax 0/255; prob: softmax class-1 probability 0-255; both: save both')
+parser.add_argument('--threshold', type=float, default=None,
+                    help='If set, apply this threshold to the probability map to produce a binary mask '
+                         '(e.g. 0.5). Only used when output_mode is "both".')
 args = parser.parse_args()
 
 
@@ -387,17 +394,41 @@ def run_infer():
 
     with torch.no_grad():
         logits = model(img_tensor, vit_head([args.input_image]))
-        pred = F.interpolate(
+        # ---- 核心改动：先上采样到原图尺寸，再分别计算概率和二值 ----
+        logits_up = F.interpolate(
             logits.float(), size=(h, w), mode='bilinear', align_corners=False
-        ).squeeze(0).argmax(0).cpu().numpy().astype(np.uint8)
+        ).squeeze(0)  # shape: (2, H, W)
 
-    pred = (pred * 255).astype(np.uint8)
+        # softmax 取 class-1（篡改类）的概率，范围 [0, 1]
+        prob_map = F.softmax(logits_up, dim=0)[1].cpu().numpy()  # (H, W), float32
+
+        # argmax 二值图（原始行为）
+        binary_mask = logits_up.argmax(0).cpu().numpy().astype(np.uint8) * 255
 
     os.makedirs(args.save_dir, exist_ok=True)
-    save_name = os.path.splitext(os.path.basename(args.input_image))[0] + '.png'
-    save_path = os.path.join(args.save_dir, save_name)
-    cv2.imwrite(save_path, pred)
-    print(f'Prediction saved: {save_path}')
+    base_name = os.path.splitext(os.path.basename(args.input_image))[0]
+
+    # ---------- 按 output_mode 保存 ----------
+    if args.output_mode in ('prob', 'both'):
+        # 概率图：[0,1] → [0,255] 连续灰度
+        prob_uint8 = np.clip(prob_map * 255.0, 0, 255).astype(np.uint8)
+        prob_path = os.path.join(args.save_dir, base_name + '_prob.png')
+        cv2.imwrite(prob_path, prob_uint8)
+        print(f'Probability map saved: {prob_path}')
+
+        # 可选：同时保存 float32 原始概率（无损，供后续校准脚本使用）
+        prob_npy_path = os.path.join(args.save_dir, base_name + '_prob.npy')
+        np.save(prob_npy_path, prob_map.astype(np.float32))
+        print(f'Raw probability (float32) saved: {prob_npy_path}')
+
+    if args.output_mode in ('binary', 'both'):
+        if args.output_mode == 'both' and args.threshold is not None:
+            # 用指定阈值从概率图生成二值图（替代 argmax）
+            binary_mask = (prob_map >= args.threshold).astype(np.uint8) * 255
+            print(f'Binary mask generated with threshold={args.threshold}')
+        binary_path = os.path.join(args.save_dir, base_name + '.png')
+        cv2.imwrite(binary_path, binary_mask)
+        print(f'Binary prediction saved: {binary_path}')
 
 
 if __name__ == '__main__':
