@@ -394,36 +394,29 @@ def run_infer():
 
     with torch.no_grad():
         logits = model(img_tensor, vit_head([args.input_image]))
-        # ---- 核心改动：先上采样到原图尺寸，再分别计算概率和二值 ----
         logits_up = F.interpolate(
             logits.float(), size=(h, w), mode='bilinear', align_corners=False
-        ).squeeze(0)  # shape: (2, H, W)
+        ).squeeze(0)  # (2, H, W)
 
-        # softmax 取 class-1（篡改类）的概率，范围 [0, 1]
-        prob_map = F.softmax(logits_up, dim=0)[1].cpu().numpy()  # (H, W), float32
-
-        # argmax 二值图（原始行为）
+        prob_map = F.softmax(logits_up, dim=0)[1].cpu().numpy()  # (H, W), float32, [0,1]
         binary_mask = logits_up.argmax(0).cpu().numpy().astype(np.uint8) * 255
 
     os.makedirs(args.save_dir, exist_ok=True)
     base_name = os.path.splitext(os.path.basename(args.input_image))[0]
 
-    # ---------- 按 output_mode 保存 ----------
     if args.output_mode in ('prob', 'both'):
-        # 概率图：[0,1] → [0,255] 连续灰度
-        prob_uint8 = np.clip(prob_map * 255.0, 0, 255).astype(np.uint8)
+        # ---- 改动：四舍五入而非截断 ----
+        prob_uint8 = np.round(prob_map * 255.0).astype(np.uint8)
         prob_path = os.path.join(args.save_dir, base_name + '_prob.png')
         cv2.imwrite(prob_path, prob_uint8)
         print(f'Probability map saved: {prob_path}')
 
-        # 可选：同时保存 float32 原始概率（无损，供后续校准脚本使用）
-        prob_npy_path = os.path.join(args.save_dir, base_name + '_prob.npy')
-        np.save(prob_npy_path, prob_map.astype(np.float32))
-        print(f'Raw probability (float32) saved: {prob_npy_path}')
+        # prob_npy_path = os.path.join(args.save_dir, base_name + '_prob.npy')
+        # np.save(prob_npy_path, prob_map.astype(np.float32))
+        # print(f'Raw probability (float32) saved: {prob_npy_path}')
 
     if args.output_mode in ('binary', 'both'):
         if args.output_mode == 'both' and args.threshold is not None:
-            # 用指定阈值从概率图生成二值图（替代 argmax）
             binary_mask = (prob_map >= args.threshold).astype(np.uint8) * 255
             print(f'Binary mask generated with threshold={args.threshold}')
         binary_path = os.path.join(args.save_dir, base_name + '.png')
@@ -433,3 +426,4 @@ def run_infer():
 
 if __name__ == '__main__':
     run_infer()
+
